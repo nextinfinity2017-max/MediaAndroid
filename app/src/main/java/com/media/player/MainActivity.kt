@@ -384,34 +384,154 @@ private fun AudioViewer(item: Entry, playlist: List<Entry>, onClose: () -> Unit)
             playWhenReady = true
         }
     }
+    var position by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var currentIndex by remember { mutableIntStateOf(playlist.indexOfFirst { it.uri == item.uri }.coerceAtLeast(0)) }
+    var shuffle by remember { mutableStateOf(false) }
+    var repeatMode by remember { mutableIntStateOf(androidx.media3.common.Player.REPEAT_MODE_OFF) }
+    var lyrics by remember { mutableStateOf<String?>(null) }
+    var lyricLoading by remember { mutableStateOf(true) }
+    var showQueue by remember { mutableStateOf(false) }
+    val current = playlist.getOrNull(currentIndex) ?: item
+    val cover by produceState<Bitmap?>(initialValue = null, current.uri) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val retriever = android.media.MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, current.uri)
+                    retriever.embeddedPicture?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+                } finally { retriever.release() }
+            }.getOrNull()
+        }
+    }
+
+    LaunchedEffect(player) {
+        while (true) {
+            position = player.currentPosition.coerceAtLeast(0L)
+            duration = player.duration.takeIf { it > 0L } ?: 0L
+            currentIndex = player.currentMediaItemIndex.coerceIn(0, (playlist.size - 1).coerceAtLeast(0))
+            kotlinx.coroutines.delay(500)
+        }
+    }
+    LaunchedEffect(current.title, current.artist) {
+        lyricLoading = true
+        lyrics = withContext(Dispatchers.IO) {
+            runCatching {
+                val query = "https://lrclib.net/api/get?track_name=" +
+                    java.net.URLEncoder.encode(current.title.substringBeforeLast('.', current.title), "UTF-8") +
+                    "&artist_name=" + java.net.URLEncoder.encode(current.artist, "UTF-8")
+                val connection = java.net.URL(query).openConnection() as java.net.HttpURLConnection
+                connection.connectTimeout = 7000
+                connection.readTimeout = 7000
+                try {
+                    val json = org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    json.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
+                        ?: json.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
+                } finally { connection.disconnect() }
+            }.getOrNull()
+        }
+        lyricLoading = false
+    }
+
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onClose,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             Column(
-                Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(Icons.Default.Album, null, modifier = Modifier.fillMaxWidth().weight(1f), tint = MaterialTheme.colorScheme.primary)
-                Text(item.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge, maxLines = 2)
-                Text(item.artist.ifBlank { item.folder }, style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(28.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { player.seekToPreviousMediaItem() }) { Icon(Icons.Default.SkipPrevious, "Previous", modifier = Modifier.size(36.dp)) }
-                    IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
-                        Icon(Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(56.dp))
-                    }
-                    IconButton(onClick = { player.seekToNextMediaItem() }) { Icon(Icons.Default.SkipNext, "Next", modifier = Modifier.size(36.dp)) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Now Playing", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { showQueue = !showQueue }) { Icon(Icons.Default.QueueMusic, "Playlist") }
+                    IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close") }
                 }
-                Spacer(Modifier.height(24.dp))
-                OutlinedButton(onClick = onClose) { Text("Close player") }
-            }
-            IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)) {
-                Icon(Icons.Default.Close, "Close")
+                if (showQueue) {
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                        items(playlist) { track ->
+                            ListItem(
+                                headlineContent = { Text(track.title, maxLines = 1) },
+                                supportingContent = { Text(track.artist.ifBlank { track.folder }) },
+                                leadingContent = { Icon(Icons.Default.MusicNote, null) },
+                                modifier = Modifier.clickable {
+                                    player.seekTo(playlist.indexOf(track), 0L)
+                                    player.play()
+                                    showQueue = false
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.height(12.dp))
+                    if (cover != null) {
+                        Image(cover!!.asImageBitmap(), current.title, Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(18.dp)), contentScale = ContentScale.Fit)
+                    } else {
+                        Surface(Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Album, null, modifier = Modifier.size(130.dp), tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(current.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge, maxLines = 2)
+                    Text(current.artist.ifBlank { current.folder }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(12.dp))
+                    if (lyrics != null) {
+                        Surface(Modifier.fillMaxWidth().heightIn(max = 100.dp), color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
+                            Box(Modifier.padding(10.dp), contentAlignment = Alignment.Center) {
+                                Text(lyrics!!.lines().firstOrNull { line ->
+                                    val match = Regex("^\\[(\\d{2}):(\\d{2})(?:\\.(\\d{2,3}))?]").find(line)
+                                    match?.let {
+                                        val t = (it.groupValues[1].toLong()*60 + it.groupValues[2].toLong())*1000 +
+                                            it.groupValues[3].padEnd(3, '0').take(3).toLongOrNull().orZero()
+                                        t >= position - 1500 && t <= position + 1500
+                                    } ?: false
+                                }?.substringAfter("]")?.takeIf { it.isNotBlank() } ?: lyrics!!.lines().firstOrNull { it.isNotBlank() } ?: "Lyrics", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    } else {
+                        Text(if (lyricLoading) "Loading lyrics…" else "Lyrics not found", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Slider(
+                        value = if (duration > 0L) position.toFloat().coerceIn(0f, duration.toFloat()) else 0f,
+                        onValueChange = { position = it.toLong() },
+                        onValueChangeFinished = { player.seekTo(position) },
+                        valueRange = 0f..(duration.coerceAtLeast(1L).toFloat())
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(formatPlayerTime(position), style = MaterialTheme.typography.labelSmall)
+                        Text(formatPlayerTime(duration), style = MaterialTheme.typography.labelSmall)
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+                        IconButton(onClick = { shuffle = !shuffle; player.shuffleModeEnabled = shuffle }) {
+                            Icon(Icons.Default.Shuffle, "Shuffle", tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { player.seekToPreviousMediaItem() }) { Icon(Icons.Default.SkipPrevious, "Previous", modifier = Modifier.size(38.dp)) }
+                        FilledIconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }, modifier = Modifier.size(64.dp)) {
+                            Icon(if (player.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
+                        }
+                        IconButton(onClick = { player.seekToNextMediaItem() }) { Icon(Icons.Default.SkipNext, "Next", modifier = Modifier.size(38.dp)) }
+                        IconButton(onClick = {
+                            repeatMode = when (repeatMode) {
+                                androidx.media3.common.Player.REPEAT_MODE_OFF -> androidx.media3.common.Player.REPEAT_MODE_ALL
+                                androidx.media3.common.Player.REPEAT_MODE_ALL -> androidx.media3.common.Player.REPEAT_MODE_ONE
+                                else -> androidx.media3.common.Player.REPEAT_MODE_OFF
+                            }
+                            player.repeatMode = repeatMode
+                        }) {
+                            Icon(Icons.Default.Repeat, "Repeat", tint = if (repeatMode != androidx.media3.common.Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
             }
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
 }
+
+private fun formatPlayerTime(milliseconds: Long): String {
+    val total = (milliseconds / 1000L).coerceAtLeast(0L)
+    return "%d:%02d".format(total / 60L, total % 60L)
+}
+private fun Long?.orZero(): Long = this ?: 0L
