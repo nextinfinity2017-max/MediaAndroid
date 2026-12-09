@@ -12,6 +12,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -214,7 +215,23 @@ fun DownloadsScreen() {
                     DownloadManager.STATUS_PENDING -> "Queued"
                     else -> "Unknown"
                 }
-                list.add(DownloadRow(cursor.getLong(id),cursor.getString(title) ?: "Download",state,cursor.getLong(sofar),cursor.getLong(total)))
+                list.add(DownloadRow(cursor.getLong(id),cursor.getString(title) ?: "Download",state,cursor.getLong(sofar),cursor.getLong(total),null))
+            }
+        }
+        runCatching {
+            context.contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
+                null, null, MediaStore.MediaColumns.DATE_ADDED + " DESC")?.use { cursor ->
+                val mediaId = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val mediaName = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                while (cursor.moveToNext()) {
+                    val idValue = cursor.getLong(mediaId)
+                    val name = cursor.getString(mediaName) ?: "Downloaded media"
+                    if (list.none { it.title == name }) {
+                        val uri = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, idValue)
+                        list.add(DownloadRow(-idValue, name, "Completed", 1L, 1L, uri))
+                    }
+                }
             }
         }
         rows=list
@@ -235,7 +252,7 @@ fun DownloadsScreen() {
                     trailingContent={
                         Row {
                             if(row.state=="Failed" || row.state=="Completed") IconButton(onClick={
-                                (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(row.id); refresh()
+                                if (row.uri != null) context.contentResolver.delete(row.uri, null, null) else (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(row.id); refresh()
                             }) { Icon(Icons.Default.Delete,"Remove") }
                             IconButton(onClick={refresh()}) { Icon(Icons.Default.Refresh,"Refresh") }
                         }
@@ -248,4 +265,4 @@ fun DownloadsScreen() {
         Text("Direct downloads use Android's download service. HLS streams are saved as transport-stream files when the playlist and segments are accessible and not DRM-protected.", style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
-private data class DownloadRow(val id:Long,val title:String,val state:String,val done:Long,val total:Long)
+private data class DownloadRow(val id:Long,val title:String,val state:String,val done:Long,val total:Long,val uri:Uri?)
