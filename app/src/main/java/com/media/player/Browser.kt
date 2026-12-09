@@ -237,7 +237,7 @@ fun DownloadsScreen() {
                             if(row.state=="Failed" || row.state=="Completed") IconButton(onClick={
                                 (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(row.id); refresh()
                             }) { Icon(Icons.Default.Delete,"Remove") }
-                            IconButton(onClick={refresh}) { Icon(Icons.Default.Refresh,"Refresh") }
+                            IconButton(onClick={refresh()}) { Icon(Icons.Default.Refresh,"Refresh") }
                         }
                     }
                 )
