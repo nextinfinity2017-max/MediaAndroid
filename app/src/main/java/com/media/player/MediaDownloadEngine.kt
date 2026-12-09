@@ -94,7 +94,7 @@ object MediaDownloadEngine {
                 }
                 jobs.forEach { it.get() }
             } finally { workers.shutdownNow() }
-            saveToDownloads(context, temp, name)
+            saveToDownloads(context, temp, name, mimeTypeFor(name))
             temp.delete()
             android.os.Handler(context.mainLooper).post {
                 Toast.makeText(context, "Multi-connection download completed", Toast.LENGTH_LONG).show()
@@ -181,11 +181,11 @@ object MediaDownloadEngine {
         return c
     }
 
-    private fun saveToDownloads(context: Context, source: File, name: String) {
+    private fun saveToDownloads(context: Context, source: File, name: String, mimeType: String = "video/mp2t") {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp2t")
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
             if (Build.VERSION.SDK_INT >=  Q) put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Cannot create Downloads file")
@@ -196,6 +196,16 @@ object MediaDownloadEngine {
             resolver.delete(uri, null, null)
             throw e
         }
+    }
+    private fun mimeTypeFor(name: String): String = when (name.substringAfterLast(".", "").lowercase()) {
+        "mp4", "m4v" -> "video/mp4"
+        "webm" -> "video/webm"
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "aac" -> "audio/aac"
+        "ogg", "opus" -> "audio/ogg"
+        "ts" -> "video/mp2t"
+        else -> "application/octet-stream"
     }
     private const val Q = 29
 }
