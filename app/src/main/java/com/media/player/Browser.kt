@@ -41,7 +41,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 
 private data class BrowserTab(val id:Int, var url:String, var title:String="Tab", var view:WebView?=null)
-private data class DetectedMedia(val url:String,val title:String,val kind:String,val durationMs:Long,val sizeBytes:Long,val mime:String,val queued:Boolean=false)
+private data class DetectedMedia(val url:String,val title:String,val kind:String,val durationMs:Long,val sizeBytes:Long,val mime:String,val quality:String="Quality unknown",val queued:Boolean=false)
 
 @Composable
 fun BrowserScreen(onOpenDownloads: () -> Unit) {
@@ -65,11 +65,24 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
         val url=raw.substringBefore("#")
         if(detected.any { it.url==url }) return
         val fallback=Uri.parse(url).lastPathSegment?.substringBefore('?')?.ifBlank { "Detected media" } ?: "Detected media"
-        detected.add(0,DetectedMedia(url,title.ifBlank { fallback },kind,duration,-1L,""))
+        detected.add(0,DetectedMedia(url,title.ifBlank { fallback },kind,duration,-1L,"","Checking…"))
         if(detected.size>80) detected.removeAt(detected.lastIndex)
         scope.launch(Dispatchers.IO) {
             val info=runCatching {
-                var size=-1L; var mime=""; var duration=duration
+                var size=-1L; var mime=""; var duration=duration; var quality="Quality unknown"
+                val cookies=CookieManager.getInstance().getCookie(url).orEmpty()
+                val headers=hashMapOf("User-Agent" to (System.getProperty("http.agent") ?: "Android"))
+                if(cookies.isNotBlank()) headers["Cookie"]=cookies
+                runCatching {
+                    val retriever=android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(url,headers)
+                        if(duration<=0L) duration=retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        val w=retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                        val h=retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                        if(w>0 && h>0) quality="${w}×${h}"
+                    } finally { retriever.release() }
+                }
                 val head=URL(url).openConnection() as HttpURLConnection
                 try {
                     head.requestMethod="HEAD"; head.connectTimeout=6000; head.readTimeout=6000
@@ -96,11 +109,11 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
                         duration=Regex("#EXTINF:([0-9.]+)").findAll(body).sumOf { (it.groupValues[1].toDoubleOrNull() ?: 0.0)*1000.0 }.toLong()
                     } finally { playlist.disconnect() }
                 }
-                Triple(size,mime,duration)
+                Triple(size,mime,duration,quality)
             }.getOrNull()
             withContext(Dispatchers.Main) {
                 val index=detected.indexOfFirst { it.url==url }
-                if(index>=0 && info!=null) detected[index]=detected[index].copy(sizeBytes=info.first,mime=info.second,durationMs=info.third)
+                if(index>=0 && info!=null) detected[index]=detected[index].copy(sizeBytes=info.first,mime=info.second,durationMs=info.third,quality=info.fourth)
             }
         }
     }
@@ -221,7 +234,7 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
             items(detected,key={it.url}){media->
                 Column(Modifier.fillMaxWidth().padding(vertical=6.dp)){
                     Text(media.title,style=MaterialTheme.typography.titleSmall,maxLines=2,overflow=TextOverflow.Ellipsis)
-                    Text(listOf(media.kind.uppercase(Locale.getDefault()),formatBytes(media.sizeBytes),formatDuration(media.durationMs),media.mime).filter{it.isNotBlank()}.joinToString(" • "),style=MaterialTheme.typography.bodySmall)
+                    Text(listOf(media.kind.uppercase(Locale.getDefault()),formatBytes(media.sizeBytes),formatDuration(media.durationMs),media.quality,media.mime).filter{it.isNotBlank()}.joinToString(" • "),style=MaterialTheme.typography.bodySmall)
                     Text(media.url,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
                         TextButton(onClick={detected.remove(media)}){Text("Dismiss")}
