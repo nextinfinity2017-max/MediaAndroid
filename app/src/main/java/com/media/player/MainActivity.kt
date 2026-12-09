@@ -2,6 +2,7 @@ package com.media.player
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.Intent
 import android.graphics.Bitmap
 import android.util.Size
 import android.content.pm.PackageManager
@@ -396,13 +397,19 @@ private fun VideoViewer(item: Entry, onClose: () -> Unit) {
 @Composable
 private fun AudioViewer(item: Entry, playlist: List<Entry>, onClose: () -> Unit) {
     val context = LocalContext.current
-    val player = remember(item.uri) {
-        androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
-            setMediaItems(playlist.map { androidx.media3.common.MediaItem.fromUri(it.uri) })
-            seekTo(playlist.indexOfFirst { it.uri == item.uri }.coerceAtLeast(0), 0L)
-            prepare()
-            playWhenReady = true
+    val player = remember { PlaybackEngine.get(context) }
+    LaunchedEffect(item.uri, playlist) {
+        androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, PlaybackService::class.java))
+        val mediaItems = playlist.map { track ->
+            androidx.media3.common.MediaItem.Builder()
+                .setUri(track.uri)
+                .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
+                .build()
         }
+        player.setMediaItems(mediaItems)
+        player.seekTo(playlist.indexOfFirst { it.uri == item.uri }.coerceAtLeast(0), 0L)
+        player.prepare()
+        player.playWhenReady = true
     }
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
@@ -547,7 +554,7 @@ private fun AudioViewer(item: Entry, playlist: List<Entry>, onClose: () -> Unit)
             }
         }
     }
-    DisposableEffect(player) { onDispose { player.release() } }
+    // Playback is owned by PlaybackService; dismissing this screen leaves audio running.
 }
 
 private fun formatPlayerTime(milliseconds: Long): String {
