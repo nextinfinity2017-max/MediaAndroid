@@ -94,9 +94,14 @@ object ResumableDownloadManager {
                         out.write(buffer,0,count)
                         task.downloaded+=count
                     }
+                    out.flush()
                 }
             }
             if(!task.pauseRequested) {
+                // Do not publish a truncated file as completed when the server supplied a total length.
+                if(task.total>0L && task.downloaded!=task.total) {
+                    error("Incomplete download: ${task.downloaded} of ${task.total} bytes received. Resume to continue.")
+                }
                 saveToDownloads(context,task.file,task.name,connection.contentType ?: mimeType(task.name))
                 task.file.delete()
                 task.state="Completed"
