@@ -311,9 +311,12 @@ fun DownloadsScreen() {
                 }
             }
         }
+        ResumableDownloadManager.snapshot().filter { it.state != "Completed" }.forEach { task ->
+            list.add(DownloadRow(task.id.hashCode().toLong(), task.name, task.state, task.downloaded, task.total, null, task.id, task.url))
+        }
         rows=list
     }
-    LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(Unit) { while (true) { refresh(); delay(1000) } }
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
             Text("Downloads", style=MaterialTheme.typography.titleLarge, modifier=Modifier.weight(1f))
@@ -328,8 +331,13 @@ fun DownloadsScreen() {
                     leadingContent={Icon(Icons.Default.Download,null)},
                     trailingContent={
                         Row {
+                            if (row.customId != null && row.state == "Downloading") IconButton(onClick={ ResumableDownloadManager.pause(row.customId); refresh() }) { Icon(Icons.Default.Pause, "Pause") }
+                            if (row.customId != null && (row.state == "Paused" || row.state == "Failed")) IconButton(onClick={ ResumableDownloadManager.resume(context, row.customId); refresh() }) { Icon(Icons.Default.PlayArrow, "Resume") }
                             if(row.state=="Failed" || row.state=="Completed") IconButton(onClick={
-                                if (row.uri != null) context.contentResolver.delete(row.uri, null, null) else (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(row.id); refresh()
+                                if (row.customId != null) ResumableDownloadManager.remove(row.customId)
+                                else if (row.uri != null) context.contentResolver.delete(row.uri, null, null)
+                                else (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(row.id)
+                                refresh()
                             }) { Icon(Icons.Default.Delete,"Remove") }
                             IconButton(onClick={refresh()}) { Icon(Icons.Default.Refresh,"Refresh") }
                         }
@@ -342,4 +350,4 @@ fun DownloadsScreen() {
         Text("Direct downloads use Android's download service. HLS streams are saved as transport-stream files when the playlist and segments are accessible and not DRM-protected.", style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
-private data class DownloadRow(val id:Long,val title:String,val state:String,val done:Long,val total:Long,val uri:Uri?)
+private data class DownloadRow(val id:Long,val title:String,val state:String,val done:Long,val total:Long,val uri:Uri?,val customId:String?=null,val url:String?=null)
