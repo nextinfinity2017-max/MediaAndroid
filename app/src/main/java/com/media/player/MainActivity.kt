@@ -26,6 +26,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -233,22 +236,46 @@ private fun EmptyMessage(message: String) {
 
 @Composable
 private fun PhotoViewer(item: Entry, items: List<Entry>, onClose: () -> Unit, onChoose: (Entry) -> Unit) {
-    androidx.compose.ui.window.Dialog(onDismissRequest = onClose, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.Center) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
-            }
-            AsyncImage(item.uri, item.title, Modifier.fillMaxWidth().weight(1f), contentScale = ContentScale.Fit)
-            val index = items.indexOfFirst { it.uri == item.uri }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(item.title, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
-                TextButton(onClick = { if (index > 0) onChoose(items[index - 1]) }) { Text("Previous") }
-                TextButton(onClick = { if (index < items.lastIndex) onChoose(items[index + 1]) }) { Text("Next") }
+    var scale by remember(item.uri) { mutableFloatStateOf(1f) }
+    var offsetX by remember(item.uri) { mutableFloatStateOf(0f) }
+    var offsetY by remember(item.uri) { mutableFloatStateOf(0f) }
+    val transform = rememberTransformableState { zoom, pan, _ ->
+        scale = (scale * zoom).coerceIn(1f, 5f)
+        offsetX += pan.x
+        offsetY += pan.y
+    }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Box(Modifier.fillMaxSize().padding(0.dp).clip(RoundedCornerShape(0.dp))) {
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().background(Color.Black)) {
+                AsyncImage(
+                    model = item.uri,
+                    contentDescription = item.title,
+                    modifier = Modifier.fillMaxSize()
+                        .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY }
+                        .transformable(transform),
+                    contentScale = ContentScale.Fit
+                )
+                IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(top = 28.dp, end = 12.dp)) {
+                    Icon(Icons.Default.Close, "Close", tint = Color.White)
+                }
+                val index = items.indexOfFirst { it.uri == item.uri }
+                Row(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.55f)).navigationBarsPadding().padding(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(item.title, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
+                    TextButton(onClick = { if (index > 0) onChoose(items[index - 1]) }) { Text("‹", color = Color.White) }
+                    TextButton(onClick = { if (index < items.lastIndex) onChoose(items[index + 1]) }) { Text("›", color = Color.White) }
+                }
             }
         }
     }
 }
-
 @Composable
 private fun VideoViewer(item: Entry, onClose: () -> Unit) {
     val context = LocalContext.current
@@ -257,27 +284,33 @@ private fun VideoViewer(item: Entry, onClose: () -> Unit) {
         androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
             setMediaItem(androidx.media3.common.MediaItem.fromUri(item.uri))
             prepare()
-            seekTo(prefs.getLong(item.uri.toString(), 0L))
+            val saved = prefs.getLong(item.uri.toString(), 0L)
+            if (saved > 0L) seekTo(saved)
             playWhenReady = true
         }
     }
-    androidx.compose.ui.window.Dialog(onDismissRequest = {
-        prefs.edit().putLong(item.uri.toString(), player.currentPosition).apply()
-        player.release()
-        onClose()
-    }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
             androidx.compose.ui.viewinterop.AndroidView(
-                factory = { androidx.media3.ui.PlayerView(it).apply { this.player = player } },
-                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                factory = { ctx ->
+                    androidx.media3.ui.PlayerView(ctx).apply {
+                        this.player = player
+                        useController = true
+                        controllerAutoShow = true
+                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
             )
-            Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
-                TextButton(onClick = { player.seekTo(0) }) { Text("Restart") }
-                TextButton(onClick = {
+            Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)) {
+                TextButton(onClick = { player.seekTo(0L) }) { Text("Restart", color = Color.White) }
+                IconButton(onClick = {
                     prefs.edit().putLong(item.uri.toString(), player.currentPosition).apply()
-                    player.release()
                     onClose()
-                }) { Text("Close") }
+                }) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
             }
         }
     }
@@ -288,7 +321,6 @@ private fun VideoViewer(item: Entry, onClose: () -> Unit) {
         }
     }
 }
-
 @Composable
 private fun AudioViewer(item: Entry, playlist: List<Entry>, onClose: () -> Unit) {
     val context = LocalContext.current
@@ -300,18 +332,32 @@ private fun AudioViewer(item: Entry, playlist: List<Entry>, onClose: () -> Unit)
             playWhenReady = true
         }
     }
-    androidx.compose.ui.window.Dialog(onDismissRequest = { player.release(); onClose() }) {
-        Card {
-            Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Default.Album, null, modifier = Modifier.size(68.dp), tint = MaterialTheme.colorScheme.primary)
-                Text(item.title, fontWeight = FontWeight.Bold, maxLines = 2)
-                Text(item.artist)
-                Row {
-                    IconButton(onClick = { player.seekToPreviousMediaItem() }) { Icon(Icons.Default.SkipPrevious, "Previous") }
-                    IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) { Icon(if (player.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause") }
-                    IconButton(onClick = { player.seekToNextMediaItem() }) { Icon(Icons.Default.SkipNext, "Next") }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            Column(
+                Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(Icons.Default.Album, null, modifier = Modifier.fillMaxWidth().weight(1f), tint = MaterialTheme.colorScheme.primary)
+                Text(item.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge, maxLines = 2)
+                Text(item.artist.ifBlank { item.folder }, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(28.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { player.seekToPreviousMediaItem() }) { Icon(Icons.Default.SkipPrevious, "Previous", modifier = Modifier.size(36.dp)) }
+                    IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
+                        Icon(Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(56.dp))
+                    }
+                    IconButton(onClick = { player.seekToNextMediaItem() }) { Icon(Icons.Default.SkipNext, "Next", modifier = Modifier.size(36.dp)) }
                 }
-                TextButton(onClick = onClose) { Text("Close") }
+                Spacer(Modifier.height(24.dp))
+                OutlinedButton(onClick = onClose) { Text("Close player") }
+            }
+            IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)) {
+                Icon(Icons.Default.Close, "Close")
             }
         }
     }
