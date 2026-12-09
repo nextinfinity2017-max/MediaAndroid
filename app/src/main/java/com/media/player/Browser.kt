@@ -54,6 +54,18 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
             }
         }
     }
+    LaunchedEffect(web) {
+        while (web != null) {
+            web?.evaluateJavascript("(function(){var a=[];document.querySelectorAll('video,audio,source').forEach(function(e){if(e.currentSrc)a.push(e.currentSrc);if(e.src)a.push(e.src)});return JSON.stringify(Array.from(new Set(a)))})()") { value ->
+                runCatching {
+                    val json = org.json.JSONTokener(value ?: "\\\"[]\\\"").nextValue() as? String ?: "[]"
+                    val array = org.json.JSONArray(json)
+                    for (i in 0 until array.length()) addMedia(array.optString(i))
+                }
+            }
+            kotlinx.coroutines.delay(2000)
+        }
+    }
     fun navigate(raw: String) {
         val value = raw.trim()
         if (value.isBlank()) return
