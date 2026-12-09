@@ -30,7 +30,7 @@ object MediaDownloadEngine {
                 if (mediaUrl.substringBefore('?').endsWith(".m3u8", true)) {
                     downloadHls(context.applicationContext, mediaUrl)
                 } else {
-                    downloadDirectWithRanges(context.applicationContext, mediaUrl)
+                    ResumableDownloadManager.enqueue(context.applicationContext, mediaUrl)
                 }
             } catch (e: Exception) {
                 android.os.Handler(context.mainLooper).post {
