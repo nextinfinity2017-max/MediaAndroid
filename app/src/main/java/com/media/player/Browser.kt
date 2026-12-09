@@ -201,7 +201,7 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
                             }
                             override fun shouldInterceptRequest(view:WebView?,request:WebResourceRequest?):android.webkit.WebResourceResponse?{
                                 val u=request?.url?.toString()
-                                if(u!=null && u.matches(Regex("(?i).*\\.(m3u8|mp4|m4v|webm|mp3|m4a|aac|ogg|opus|ts|mpd)(?:[?#].*)?$"))) addMedia(u,"","stream")
+                                if(u!=null && u.matches(Regex("(?i).*\\.(m3u8|mp4|m4v|webm|mp3|m4a|aac|ogg|opus|ts|mpd)(?:[?#].*)?$"))) Handler(Looper.getMainLooper()).post { addMedia(u,"","stream") }
                                 return super.shouldInterceptRequest(view,request)
                             }
                         }
