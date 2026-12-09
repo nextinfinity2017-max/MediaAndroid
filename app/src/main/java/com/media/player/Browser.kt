@@ -195,7 +195,7 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
             BadgedBox(badge={Badge{Text(detected.size.coerceAtMost(99).toString())}}){Icon(Icons.Default.VideoLibrary,"Detected media")}
         }
     }
-    if(showDetected) AlertDialog(onDismissRequest={showDetected=false},title={Text("Detected media (\${detected.size})")},text={
+    if(showDetected) AlertDialog(onDismissRequest={showDetected=false},title={Text("Detected media (${detected.size})")},text={
         if(detected.isEmpty()) Text("No media detected")
         else LazyColumn(Modifier.heightIn(max=440.dp)){
             items(detected,key={it.url}){media->
