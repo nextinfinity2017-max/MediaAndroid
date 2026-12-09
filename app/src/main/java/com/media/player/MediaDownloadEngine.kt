@@ -10,6 +10,7 @@ import android.webkit.CookieManager
 import android.widget.Toast
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -29,15 +30,79 @@ object MediaDownloadEngine {
                 if (mediaUrl.substringBefore('?').endsWith(".m3u8", true)) {
                     downloadHls(context.applicationContext, mediaUrl)
                 } else {
-                    // Android DownloadManager is more reliable for authenticated direct files,
-                    // cookies and long-running downloads; it also supports OS-managed retries.
-                    enqueueDirect(context.applicationContext, mediaUrl)
+                    downloadDirectWithRanges(context.applicationContext, mediaUrl)
                 }
             } catch (e: Exception) {
                 android.os.Handler(context.mainLooper).post {
                     Toast.makeText(context, "Could not download: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
+        }
+    }
+
+    private fun downloadDirectWithRanges(context: Context, mediaUrl: String) {
+        val probe = URL(mediaUrl).openConnection() as HttpURLConnection
+        val cookie = CookieManager.getInstance().getCookie(mediaUrl)
+        try {
+            probe.connectTimeout = 15000
+            probe.readTimeout = 20000
+            probe.requestMethod = "GET"
+            probe.setRequestProperty("Range", "bytes=0-0")
+            probe.setRequestProperty("User-Agent", System.getProperty("http.agent") ?: "Android")
+            cookie?.let { probe.setRequestProperty("Cookie", it) }
+            probe.connect()
+            val range = probe.getHeaderField("Content-Range")
+            val total = range?.substringAfterLast('/')?.toLongOrNull()
+            if (probe.responseCode != HttpURLConnection.HTTP_PARTIAL || total == null || total <= 1L) {
+                enqueueDirect(context, mediaUrl)
+                return
+            }
+            val name = URL(mediaUrl).path.substringAfterLast('/').ifBlank { "media-" + System.currentTimeMillis() }
+            val temp = File(context.cacheDir, "range_" + System.currentTimeMillis() + "_" + name)
+            RandomAccessFile(temp, "rw").use { it.setLength(total) }
+            val workers = Executors.newFixedThreadPool(4)
+            try {
+                val jobs = (0 until 4).map { part ->
+                    workers.submit {
+                        val start = total * part / 4
+                        val end = (total * (part + 1) / 4) - 1
+                        if (end < start) return@submit
+                        val connection = URL(mediaUrl).openConnection() as HttpURLConnection
+                        try {
+                            connection.connectTimeout = 20000
+                            connection.readTimeout = 30000
+                            connection.setRequestProperty("Range", "bytes=$start-$end")
+                            connection.setRequestProperty("User-Agent", System.getProperty("http.agent") ?: "Android")
+                            cookie?.let { connection.setRequestProperty("Cookie", it) }
+                            connection.connect()
+                            if (connection.responseCode != HttpURLConnection.HTTP_PARTIAL) {
+                                throw IllegalStateException("Server stopped honoring byte ranges")
+                            }
+                            RandomAccessFile(temp, "rw").use { output ->
+                                output.seek(start)
+                                connection.inputStream.use { input ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    while (true) {
+                                        val count = input.read(buffer)
+                                        if (count < 0) break
+                                        output.write(buffer, 0, count)
+                                    }
+                                }
+                            }
+                        } finally { connection.disconnect() }
+                    }
+                }
+                jobs.forEach { it.get() }
+            } finally { workers.shutdownNow() }
+            saveToDownloads(context, temp, name)
+            temp.delete()
+            android.os.Handler(context.mainLooper).post {
+                Toast.makeText(context, "Multi-connection download completed", Toast.LENGTH_LONG).show()
+            }
+        } catch (e: Exception) {
+            enqueueDirect(context, mediaUrl)
+        } finally {
+            probe.disconnect()
         }
     }
 
