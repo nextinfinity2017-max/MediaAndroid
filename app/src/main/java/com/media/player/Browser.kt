@@ -153,7 +153,7 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
                         }
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): android.webkit.WebResourceResponse? {
                             request?.url?.toString()?.let { candidate ->
-                                if (candidate.matches(Regex("(?i).*\\.(m3u8|mp4|m4v|webm|mp3|m4a|aac|ogg|opus)(?:[?#].*)?$"))) addMedia(candidate)
+                                if (candidate.matches(Regex("(?i).*\\.(m3u8|mp4|m4v|webm|mp3|m4a|aac|ogg|opus|ts)(?:[?#].*)?$"))) addMedia(candidate)
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
