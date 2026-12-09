@@ -49,7 +49,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class Section { PHOTOS, VIDEOS, MUSIC }
+private enum class Section { PHOTOS, VIDEOS, MUSIC, BROWSER, DOWNLOADS }
 private data class Entry(val uri: Uri, val title: String, val folder: String, val date: Long, val artist: String = "")
 
 class MainActivity : ComponentActivity() {
@@ -109,6 +109,7 @@ private fun MediaHome() {
         Section.PHOTOS -> photos
         Section.VIDEOS -> videos
         Section.MUSIC -> music
+        else -> emptyList()
     }
     val visible = source.filter {
         (folder == null || it.folder == folder) &&
@@ -131,10 +132,15 @@ private fun MediaHome() {
                     NavigationBarItem(section == Section.PHOTOS, { section = Section.PHOTOS; folder = null }, icon = { Icon(Icons.Default.PhotoLibrary, null) }, label = { Text("Photos") })
                     NavigationBarItem(section == Section.VIDEOS, { section = Section.VIDEOS; folder = null }, icon = { Icon(Icons.Default.VideoLibrary, null) }, label = { Text("Videos") })
                     NavigationBarItem(section == Section.MUSIC, { section = Section.MUSIC; folder = null }, icon = { Icon(Icons.Default.MusicNote, null) }, label = { Text("Music") })
+                    NavigationBarItem(section == Section.BROWSER, { section = Section.BROWSER; folder = null }, icon = { Icon(Icons.Default.Language, null) }, label = { Text("Browser") })
+                    NavigationBarItem(section == Section.DOWNLOADS, { section = Section.DOWNLOADS; folder = null }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("Downloads") })
                 }
             }
         ) { inset ->
             Column(Modifier.fillMaxSize().padding(inset).padding(horizontal = 12.dp)) {
+                if (section == Section.BROWSER) { BrowserScreen(onOpenDownloads = { section = Section.DOWNLOADS }) }
+                else if (section == Section.DOWNLOADS) { DownloadsScreen() }
+                else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = search, onValueChange = { search = it },
@@ -202,6 +208,7 @@ private fun MediaHome() {
                         }
                     }
                 }
+                }
             }
         }
         selected?.let { item ->
@@ -209,6 +216,7 @@ private fun MediaHome() {
                 Section.PHOTOS -> PhotoViewer(item, visible, onClose = { selected = null }, onChoose = { selected = it })
                 Section.VIDEOS -> VideoViewer(item, onClose = { selected = null })
                 Section.MUSIC -> AudioViewer(item, visible, onClose = { selected = null })
+                else -> Unit
             }
         }
     }
