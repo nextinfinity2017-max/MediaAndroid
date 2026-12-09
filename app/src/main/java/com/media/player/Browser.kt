@@ -10,6 +10,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,9 +45,12 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
     fun addMedia(raw: String) {
         if (raw.isBlank() || raw.startsWith("blob:") || raw.startsWith("data:")) return
         val normalized = raw.substringBefore("#")
-        if (normalized.startsWith("http") && mediaLinks.none { it == normalized }) {
-            mediaLinks.add(0, normalized)
-            if (mediaLinks.size > 40) mediaLinks.removeAt(mediaLinks.lastIndex)
+        if (!normalized.startsWith("http")) return
+        Handler(Looper.getMainLooper()).post {
+            if (mediaLinks.none { it == normalized }) {
+                mediaLinks.add(0, normalized)
+                if (mediaLinks.size > 40) mediaLinks.removeAt(mediaLinks.lastIndex)
+            }
         }
     }
     fun navigate(raw: String) {
@@ -140,7 +145,8 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
                                 })();
                             """.trimIndent()) { value ->
                                 runCatching {
-                                    val decoded=org.json.JSONArray(value?.trim('"')?.let { org.json.JSONTokener(it).nextValue() as? String } ?: "[]")
+                                    val decodedString = org.json.JSONTokener(value ?: "\"[]\"").nextValue() as? String ?: "[]"
+                                    val decoded=org.json.JSONArray(decodedString)
                                     for (i in 0 until decoded.length()) addMedia(decoded.optString(i))
                                 }
                             }
