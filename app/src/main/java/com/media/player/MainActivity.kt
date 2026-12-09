@@ -70,6 +70,7 @@ private fun MediaHome() {
     var music by remember { mutableStateOf(emptyList<Entry>()) }
     var search by remember { mutableStateOf("") }
     var foldersMode by remember { mutableStateOf(false) }
+    var groupPhotosByDate by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf<String?>(null) }
     var newestFirst by remember { mutableStateOf(true) }
     var dark by remember { mutableStateOf(false) }
@@ -154,6 +155,7 @@ private fun MediaHome() {
                     FilterChip(selected = !foldersMode, onClick = { foldersMode = false; folder = null }, label = { Text("All") })
                     FilterChip(selected = foldersMode, onClick = { foldersMode = true; folder = null }, label = { Text("Folders") })
                     if (folder != null) TextButton(onClick = { folder = null }) { Text("All folders") }
+                    if (section == Section.PHOTOS) FilterChip(selected = groupPhotosByDate, onClick = { groupPhotosByDate = !groupPhotosByDate; foldersMode = false; folder = null }, label = { Text("By date") })
                 }
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (foldersMode && folder == null) {
@@ -172,6 +174,24 @@ private fun MediaHome() {
                                     Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                                     Text("${grouped[name]?.size ?: 0} items", style = MaterialTheme.typography.bodySmall)
                                 }
+                            }
+                        }
+                    }
+                } else if (section == Section.PHOTOS && groupPhotosByDate) {
+                    val groupedByMonth = visible.groupBy { SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date(it.date * 1000)) }
+                    if (groupedByMonth.isEmpty()) EmptyMessage("No photos found")
+                    else LazyColumn {
+                        groupedByMonth.forEach { (month, entries) ->
+                            item(key = "header_" + month) {
+                                Text(month, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp))
+                            }
+                            items(entries, key = { it.uri.toString() }) { photo ->
+                                ListItem(
+                                    headlineContent = { Text(photo.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    supportingContent = { Text(SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(photo.date * 1000))) },
+                                    leadingContent = { MediaThumbnail(photo, false, Modifier.size(64.dp).clip(RoundedCornerShape(8.dp))) },
+                                    modifier = Modifier.clickable { selected = photo }
+                                )
                             }
                         }
                     }
