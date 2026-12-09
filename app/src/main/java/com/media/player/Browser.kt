@@ -69,18 +69,38 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
         if(detected.size>80) detected.removeAt(detected.lastIndex)
         scope.launch(Dispatchers.IO) {
             val info=runCatching {
-                val conn=URL(url).openConnection() as HttpURLConnection
+                var size=-1L; var mime=""; var duration=duration
+                val head=URL(url).openConnection() as HttpURLConnection
                 try {
-                    conn.requestMethod="HEAD"; conn.connectTimeout=5000; conn.readTimeout=5000
-                    conn.setRequestProperty("User-Agent",System.getProperty("http.agent") ?: "Android")
-                    CookieManager.getInstance().getCookie(url)?.let { conn.setRequestProperty("Cookie",it) }
-                    conn.connect()
-                    Triple(conn.contentLengthLong,conn.contentType ?: "",conn.getHeaderField("Content-Disposition") ?: "")
-                } finally { conn.disconnect() }
+                    head.requestMethod="HEAD"; head.connectTimeout=6000; head.readTimeout=6000
+                    head.setRequestProperty("User-Agent",System.getProperty("http.agent") ?: "Android")
+                    CookieManager.getInstance().getCookie(url)?.let { head.setRequestProperty("Cookie",it) }
+                    head.connect(); size=head.contentLengthLong; mime=head.contentType ?: ""
+                } finally { head.disconnect() }
+                if(size<=0L) {
+                    val probe=URL(url).openConnection() as HttpURLConnection
+                    try {
+                        probe.setRequestProperty("Range","bytes=0-0"); probe.connectTimeout=5000; probe.readTimeout=5000
+                        CookieManager.getInstance().getCookie(url)?.let { probe.setRequestProperty("Cookie",it) }
+                        probe.connect()
+                        size=probe.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: probe.contentLengthLong
+                        if(mime.isBlank()) mime=probe.contentType ?: ""
+                    } finally { probe.disconnect() }
+                }
+                if(url.substringBefore('?').endsWith(".m3u8",true) && duration<=0L) {
+                    val playlist=URL(url).openConnection() as HttpURLConnection
+                    try {
+                        playlist.connectTimeout=6000; playlist.readTimeout=6000
+                        CookieManager.getInstance().getCookie(url)?.let { playlist.setRequestProperty("Cookie",it) }
+                        val body=playlist.inputStream.bufferedReader().use { it.readText() }
+                        duration=Regex("#EXTINF:([0-9.]+)").findAll(body).sumOf { (it.groupValues[1].toDoubleOrNull() ?: 0.0)*1000.0 }.toLong()
+                    } finally { playlist.disconnect() }
+                }
+                Triple(size,mime,duration)
             }.getOrNull()
             withContext(Dispatchers.Main) {
                 val index=detected.indexOfFirst { it.url==url }
-                if(index>=0 && info!=null) detected[index]=detected[index].copy(sizeBytes=info.first,mime=info.second)
+                if(index>=0 && info!=null) detected[index]=detected[index].copy(sizeBytes=info.first,mime=info.second,durationMs=info.third)
             }
         }
     }
