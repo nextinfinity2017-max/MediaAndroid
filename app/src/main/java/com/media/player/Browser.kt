@@ -14,12 +14,22 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.key
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,164 +39,199 @@ import java.net.URLDecoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
+
+private data class BrowserTab(val id:Int, var url:String, var title:String="Tab", var view:WebView?=null)
+private data class DetectedMedia(val url:String,val title:String,val kind:String,val durationMs:Long,val sizeBytes:Long,val mime:String,val queued:Boolean=false)
+
 @Composable
 fun BrowserScreen(onOpenDownloads: () -> Unit) {
-    val context = LocalContext.current
-    var address by remember { mutableStateOf("https://www.google.com") }
-    var currentUrl by remember { mutableStateOf(address) }
-    var web by remember { mutableStateOf<WebView?>(null) }
+    val context=LocalContext.current
+    val scope=rememberCoroutineScope()
+    var nextTab by remember { mutableIntStateOf(1) }
+    val tabs=remember { mutableStateListOf(BrowserTab(0,"https://www.google.com")) }
+    var activeId by remember { mutableIntStateOf(0) }
+    val active=tabs.firstOrNull { it.id==activeId } ?: tabs.first()
+    var address by remember { mutableStateOf(active.url) }
+    var progress by remember { mutableIntStateOf(0) }
     var canBack by remember { mutableStateOf(false) }
     var canForward by remember { mutableStateOf(false) }
+    var showDetected by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
     var bookmarks by remember { mutableStateOf(context.getSharedPreferences("browser",0).getStringSet("bookmarks", emptySet())?.toList() ?: emptyList()) }
-    val mediaLinks = remember { mutableStateListOf<String>() }
-    var tabs by remember { mutableStateOf(listOf("https://www.google.com")) }
-    var activeTab by remember { mutableIntStateOf(0) }
+    val detected=remember { mutableStateListOf<DetectedMedia>() }
 
-    fun addMedia(raw: String) {
-        if (raw.isBlank() || raw.startsWith("blob:") || raw.startsWith("data:")) return
-        val normalized = raw.substringBefore("#")
-        if (!normalized.startsWith("http")) return
-        Handler(Looper.getMainLooper()).post {
-            if (mediaLinks.none { it == normalized }) {
-                mediaLinks.add(0, normalized)
-                if (mediaLinks.size > 40) mediaLinks.removeAt(mediaLinks.lastIndex)
+    fun addMedia(raw:String, title:String="", kind:String="Media", duration:Long=0L) {
+        if(raw.isBlank() || !raw.startsWith("http") || raw.startsWith("blob:") || raw.startsWith("data:")) return
+        val url=raw.substringBefore("#")
+        if(detected.any { it.url==url }) return
+        val fallback=Uri.parse(url).lastPathSegment?.substringBefore('?')?.ifBlank { "Detected media" } ?: "Detected media"
+        detected.add(0,DetectedMedia(url,title.ifBlank { fallback },kind,duration,-1L,""))
+        if(detected.size>80) detected.removeAt(detected.lastIndex)
+        scope.launch(Dispatchers.IO) {
+            val info=runCatching {
+                val conn=URL(url).openConnection() as HttpURLConnection
+                try {
+                    conn.requestMethod="HEAD"; conn.connectTimeout=5000; conn.readTimeout=5000
+                    conn.setRequestProperty("User-Agent",System.getProperty("http.agent") ?: "Android")
+                    CookieManager.getInstance().getCookie(url)?.let { conn.setRequestProperty("Cookie",it) }
+                    conn.connect()
+                    Triple(conn.contentLengthLong,conn.contentType ?: "",conn.getHeaderField("Content-Disposition") ?: "")
+                } finally { conn.disconnect() }
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                val index=detected.indexOfFirst { it.url==url }
+                if(index>=0 && info!=null) detected[index]=detected[index].copy(sizeBytes=info.first,mime=info.second)
             }
         }
     }
-    LaunchedEffect(web) {
-        while (web != null) {
-            web?.evaluateJavascript("(function(){var a=[];document.querySelectorAll('video,audio,source').forEach(function(e){if(e.currentSrc)a.push(e.currentSrc);if(e.src)a.push(e.src)});return JSON.stringify(Array.from(new Set(a)))})()") { value ->
+    fun navigate(raw:String) {
+        val value=raw.trim()
+        if(value.isBlank()) return
+        val target=when {
+            value.startsWith("http://") || value.startsWith("https://")->value
+            value.contains(".") && !value.contains(" ")->"https://$value"
+            else->"https://www.google.com/search?q="+Uri.encode(value)
+        }
+        address=target; active.url=target; active.view?.loadUrl(target)
+    }
+    fun addTab() {
+        val tab=BrowserTab(nextTab++,"https://www.google.com")
+        tabs.add(tab); activeId=tab.id; address=tab.url; progress=0
+    }
+    fun closeTab(tab:BrowserTab) {
+        tab.view?.apply { stopLoading(); loadUrl("about:blank"); destroy() }
+        tabs.remove(tab)
+        if(tabs.isEmpty()) addTab()
+        else if(activeId==tab.id) { activeId=tabs.last().id; address=tabs.last().url }
+    }
+
+    LaunchedEffect(activeId) {
+        address=active.url; progress=0
+        while(true) {
+            active.view?.evaluateJavascript("""
+                (function(){
+                  var a=[];
+                  document.querySelectorAll('video,audio,source').forEach(function(e){
+                    var u=e.currentSrc||e.src;
+                    if(u && u.indexOf('http')===0) a.push({url:u,kind:(e.tagName||'').toLowerCase(),duration:isFinite(e.duration)?Math.round(e.duration*1000):0,title:document.title||''});
+                  });
+                  try { performance.getEntriesByType('resource').forEach(function(e){
+                    if(/\.(m3u8|mp4|m4v|webm|mp3|m4a|aac|ogg|opus|ts|mpd)(?:$|[?#])/i.test(e.name))
+                      a.push({url:e.name,kind:'stream',duration:0,title:document.title||''});
+                  }); } catch(e){}
+                  return JSON.stringify(a);
+                })();
+            """.trimIndent()) { raw ->
                 runCatching {
-                    val json = org.json.JSONTokener(value ?: "\\\"[]\\\"").nextValue() as? String ?: "[]"
-                    val array = org.json.JSONArray(json)
-                    for (i in 0 until array.length()) addMedia(array.optString(i))
+                    val json=org.json.JSONTokener(raw ?: "\"[]\"").nextValue() as? String ?: "[]"
+                    val array=org.json.JSONArray(json)
+                    for(i in 0 until array.length()) {
+                        val item=array.getJSONObject(i)
+                        addMedia(item.optString("url"),item.optString("title"),item.optString("kind","Media"),item.optLong("duration",0L))
+                    }
                 }
             }
-            kotlinx.coroutines.delay(2000)
+            delay(1800)
         }
     }
-    fun navigate(raw: String) {
-        val value = raw.trim()
-        if (value.isBlank()) return
-        val target = when {
-            value.startsWith("http://") || value.startsWith("https://") -> value
-            value.contains(".") && !value.contains(" ") -> "https://$value"
-            else -> "https://www.google.com/search?q=" + Uri.encode(value)
-        }
-        address = target
-        currentUrl = target
-        web?.loadUrl(target)
-    }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp, vertical=4.dp), verticalAlignment=Alignment.CenterVertically) {
-            OutlinedTextField(address, { address=it }, Modifier.weight(1f), singleLine=true, placeholder={Text("Search or enter address")}, leadingIcon={Icon(Icons.Default.Search,null)})
-            IconButton(onClick={ { navigate(address) } }) { Icon(Icons.Default.ArrowForward,"Go") }
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
-            TextButton(onClick={ if(canBack) web?.goBack() }, enabled=canBack) { Icon(Icons.Default.ArrowBack,null) }
-            TextButton(onClick={ if(canForward) web?.goForward() }, enabled=canForward) { Icon(Icons.Default.ArrowForward,null) }
-            TextButton(onClick={ web?.reload() }) { Icon(Icons.Default.Refresh,null) }
-            TextButton(onClick={ showBookmarks=true }) { Icon(Icons.Default.Bookmarks,null) }
-            TextButton(onClick={
-                val set=(bookmarks + currentUrl).distinct()
-                bookmarks=set
-                context.getSharedPreferences("browser",0).edit().putStringSet("bookmarks",set.toSet()).apply()
-            }) { Icon(Icons.Default.BookmarkAdd,null) }
-            TextButton(onClick=onOpenDownloads) { Icon(Icons.Default.Download,null) }
-            TextButton(onClick={
-                tabs=tabs + "https://www.google.com"; activeTab=tabs.lastIndex
-                navigate(tabs.last())
-            }) { Icon(Icons.Default.Add,null) }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-            tabs.forEachIndexed { index, url ->
-                FilterChip(selected=index==activeTab, onClick={
-                    activeTab=index; address=url; currentUrl=url; web?.loadUrl(url)
-                }, label={Text("Tab ${index+1}")})
+    DisposableEffect(Unit) { onDispose { tabs.forEach { it.view?.destroy() } } }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal=3.dp, vertical=1.dp),verticalAlignment=Alignment.CenterVertically) {
+                IconButton(onClick={if(canBack) active.view?.goBack()},enabled=canBack,modifier=Modifier.size(36.dp)){Icon(Icons.Default.ArrowBack,"Back")}
+                OutlinedTextField(value=address,onValueChange={address=it},modifier=Modifier.weight(1f).height(52.dp),singleLine=true,
+                    textStyle=MaterialTheme.typography.bodyMedium,placeholder={Text("Search or address",maxLines=1)},
+                    leadingIcon={Icon(Icons.Default.Search,null,modifier=Modifier.size(18.dp))})
+                IconButton(onClick={navigate(address)},modifier=Modifier.size(36.dp)){Icon(Icons.Default.ArrowForward,"Go")}
+                IconButton(onClick={active.view?.reload()},modifier=Modifier.size(36.dp)){Icon(Icons.Default.Refresh,"Reload")}
+                IconButton(onClick={onOpenDownloads},modifier=Modifier.size(36.dp)){Icon(Icons.Default.DownloadDone,"Downloads")}
             }
-        }
-        if (mediaLinks.isNotEmpty()) {
-            Surface(color=MaterialTheme.colorScheme.secondaryContainer, modifier=Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal=8.dp, vertical=4.dp)) {
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Text("Media found on this page (${mediaLinks.size})", Modifier.weight(1f), style=MaterialTheme.typography.titleSmall)
-                        TextButton(onClick={mediaLinks.clear()}) { Text("Clear") }
-                    }
-                    mediaLinks.take(5).forEach { link ->
-                        Row(verticalAlignment=Alignment.CenterVertically) {
-                            Text(link.substringAfterLast('/').take(30).ifBlank { link.take(30) }, Modifier.weight(1f), maxLines=1, style=MaterialTheme.typography.bodySmall)
-                            TextButton(onClick={
-                                MediaDownloadEngine.download(context, link)
-                                Toast.makeText(context, "Download queued", Toast.LENGTH_SHORT).show()
-                            }) { Text("Download") }
+            if(progress in 1..99) LinearProgressIndicator(progress={progress/100f},modifier=Modifier.fillMaxWidth().height(2.dp))
+            else Spacer(Modifier.fillMaxWidth().height(2.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                tabs.forEach { tab ->
+                    AssistChip(onClick={activeId=tab.id;address=tab.url;canBack=tab.view?.canGoBack()==true;canForward=tab.view?.canGoForward()==true},
+                        label={Text(tab.title.take(12),maxLines=1)},leadingIcon={if(tab.id==activeId) Icon(Icons.Default.Circle,null,Modifier.size(8.dp))},
+                        trailingIcon={IconButton(onClick={closeTab(tab)},modifier=Modifier.size(20.dp)){Icon(Icons.Default.Close,"Close",Modifier.size(14.dp))}})
+                    Spacer(Modifier.width(3.dp))
+                }
+                IconButton(onClick={addTab},modifier=Modifier.size(34.dp)){Icon(Icons.Default.Add,"New tab")}
+                IconButton(onClick={showBookmarks=true},modifier=Modifier.size(34.dp)){Icon(Icons.Default.Bookmarks,"Bookmarks")}
+                IconButton(onClick={
+                    bookmarks=(bookmarks+active.url).distinct()
+                    context.getSharedPreferences("browser",0).edit().putStringSet("bookmarks",bookmarks.toSet()).apply()
+                },modifier=Modifier.size(34.dp)){Icon(Icons.Default.BookmarkAdd,"Bookmark")}
+            }
+            key(active.id) {
+                AndroidView(modifier=Modifier.fillMaxSize(),factory={ctx ->
+                    active.view ?: WebView(ctx).apply {
+                        settings.javaScriptEnabled=true; settings.domStorageEnabled=true; settings.loadsImagesAutomatically=true
+                        settings.mediaPlaybackRequiresUserGesture=false
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        webChromeClient=object:WebChromeClient(){
+                            override fun onProgressChanged(view:WebView?,newProgress:Int){progress=newProgress}
+                            override fun onReceivedTitle(view:WebView?,title:String?){if(!title.isNullOrBlank()) active.title=title}
                         }
-                    }
-                    if(mediaLinks.size>5) Text("And ${mediaLinks.size-5} more…", style=MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-        AndroidView(
-            modifier=Modifier.fillMaxSize(),
-            factory={ ctx ->
-                WebView(ctx).apply {
-                    settings.javaScriptEnabled=true
-                    settings.domStorageEnabled=true
-                    settings.loadsImagesAutomatically=true
-                    settings.mediaPlaybackRequiresUserGesture=false
-                    settings.javaScriptCanOpenWindowsAutomatically=true
-                    settings.setSupportMultipleWindows(true)
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    webChromeClient=object: WebChromeClient() {}
-                    webViewClient=object: WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            url?.let { currentUrl=it; address=it; tabs=tabs.toMutableList().also { a -> if(activeTab<a.size) a[activeTab]=it } }
-                            canBack=canGoBack(); canForward=canGoForward()
-                            // Inspect HTML media elements and network resources. This finds many players
-                            // whose media URL is not exposed as a normal download link.
-                            view?.evaluateJavascript("""
-                                (function(){
-                                  const out=[];
-                                  document.querySelectorAll('video,audio,source').forEach(e=>{
-                                    if(e.currentSrc) out.push(e.currentSrc);
-                                    if(e.src) out.push(e.src);
-                                  });
-                                  try { performance.getEntriesByType('resource').forEach(e=>{
-                                    if(/\\.(m3u8|mp4|m4v|webm|mp3|m4a|aac|ogg|opus|ts)(?:$|[?#])/i.test(e.name)) out.push(e.name);
-                                  }); } catch(e){}
-                                  return JSON.stringify([...new Set(out)]);
-                                })();
-                            """.trimIndent()) { value ->
-                                runCatching {
-                                    val decodedString = org.json.JSONTokener(value ?: "\"[]\"").nextValue() as? String ?: "[]"
-                                    val decoded=org.json.JSONArray(decodedString)
-                                    for (i in 0 until decoded.length()) addMedia(decoded.optString(i))
-                                }
+                        webViewClient=object:WebViewClient(){
+                            override fun onPageStarted(view:WebView?,url:String?,favicon:android.graphics.Bitmap?){progress=1;canBack=view?.canGoBack()==true;canForward=view?.canGoForward()==true}
+                            override fun onPageFinished(view:WebView?,url:String?){
+                                url?.let{active.url=it;if(activeId==active.id)address=it}
+                                canBack=view?.canGoBack()==true;canForward=view?.canGoForward()==true
+                            }
+                            override fun shouldInterceptRequest(view:WebView?,request:WebResourceRequest?):android.webkit.WebResourceResponse?{
+                                val u=request?.url?.toString()
+                                if(u!=null && u.matches(Regex("(?i).*\\.(m3u8|mp4|m4v|webm|mp3|m4a|aac|ogg|opus|ts|mpd)(?:[?#].*)?$"))) addMedia(u,"","stream")
+                                return super.shouldInterceptRequest(view,request)
                             }
                         }
-                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): android.webkit.WebResourceResponse? {
-                            request?.url?.toString()?.let { candidate ->
-                                if (candidate.matches(Regex("(?i).*\\.(m3u8|mp4|m4v|webm|mp3|m4a|aac|ogg|opus|ts)(?:[?#].*)?$"))) addMedia(candidate)
-                            }
-                            return super.shouldInterceptRequest(view, request)
-                        }
+                        setDownloadListener{url,_,_,mime,_ -> addMedia(url,"",mime ?: "Media");showDetected=true}
+                        active.view=this; loadUrl(active.url)
                     }
-                    web=this
-                    loadUrl(currentUrl)
-                }
-            },
-            update={ if(it.url != currentUrl && currentUrl.isNotBlank()) it.loadUrl(currentUrl); web=it }
-        )
+                },update={})
+            }
+        }
+        if(detected.isNotEmpty()) SmallFloatingActionButton(onClick={showDetected=true},modifier=Modifier.align(Alignment.BottomEnd).padding(14.dp)){
+            BadgedBox(badge={Badge{Text(detected.size.coerceAtMost(99).toString())}}){Icon(Icons.Default.VideoLibrary,"Detected media")}
+        }
     }
-    if(showBookmarks) AlertDialog(
-        onDismissRequest={showBookmarks=false},
-        title={Text("Bookmarks")},
-        text={
-            if(bookmarks.isEmpty()) Text("No bookmarks yet")
-            else LazyColumn { items(bookmarks) { link -> TextButton(onClick={showBookmarks=false; navigate(link)}) { Text(link, maxLines=1) } } }
-        },
-        confirmButton={TextButton(onClick={showBookmarks=false}) { Text("Close") }}
-    )
+    if(showDetected) AlertDialog(onDismissRequest={showDetected=false},title={Text("Detected media (\${detected.size})")},text={
+        if(detected.isEmpty()) Text("No media detected")
+        else LazyColumn(Modifier.heightIn(max=440.dp)){
+            items(detected,key={it.url}){media->
+                Column(Modifier.fillMaxWidth().padding(vertical=6.dp)){
+                    Text(media.title,style=MaterialTheme.typography.titleSmall,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text(listOf(media.kind.uppercase(Locale.getDefault()),formatBytes(media.sizeBytes),formatDuration(media.durationMs),media.mime).filter{it.isNotBlank()}.joinToString(" • "),style=MaterialTheme.typography.bodySmall)
+                    Text(media.url,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+                        TextButton(onClick={detected.remove(media)}){Text("Dismiss")}
+                        Button(enabled=!media.queued,onClick={
+                            val i=detected.indexOfFirst{it.url==media.url}
+                            if(i>=0)detected[i]=media.copy(queued=true)
+                            MediaDownloadEngine.download(context,media.url)
+                            Toast.makeText(context,"Download started",Toast.LENGTH_SHORT).show()
+                        }){Text(if(media.queued)"Queued" else "Download")}
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+    },confirmButton={TextButton(onClick={showDetected=false}){Text("Close")}},dismissButton={TextButton(onClick={detected.clear()}){Text("Clear")}})
+    if(showBookmarks) AlertDialog(onDismissRequest={showBookmarks=false},title={Text("Bookmarks")},text={
+        if(bookmarks.isEmpty()) Text("No bookmarks")
+        else LazyColumn(Modifier.heightIn(max=400.dp)){items(bookmarks){url->TextButton(onClick={showBookmarks=false;navigate(url)}){Text(url,maxLines=1)}}}
+    },confirmButton={TextButton(onClick={showBookmarks=false}){Text("Close")}})
+}
+
+private fun formatBytes(bytes:Long):String=when{
+    bytes<0L->"Size unknown"; bytes<1024L->"$bytes B"
+    bytes<1024L*1024L->String.format(Locale.US,"%.1f KB",bytes/1024.0)
+    bytes<1024L*1024L*1024L->String.format(Locale.US,"%.1f MB",bytes/(1024.0*1024.0))
+    else->String.format(Locale.US,"%.2f GB",bytes/(1024.0*1024.0*1024.0))
+}
+private fun formatDuration(ms:Long):String{
+    if(ms<=0L)return "Duration unknown"
+    val s=ms/1000L; return "%d:%02d".format(s/60L,s%60L)
 }
 
 private fun enqueueSystemDownload(context: Context, url: String, disposition: String? = null) {
