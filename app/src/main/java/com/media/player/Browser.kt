@@ -176,7 +176,7 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
                         trailingIcon={IconButton(onClick={closeTab(tab)},modifier=Modifier.size(20.dp)){Icon(Icons.Default.Close,"Close",Modifier.size(14.dp))}})
                     Spacer(Modifier.width(3.dp))
                 }
-                IconButton(onClick={addTab},modifier=Modifier.size(34.dp)){Icon(Icons.Default.Add,"New tab")}
+                IconButton(onClick={addTab()},modifier=Modifier.size(34.dp)){Icon(Icons.Default.Add,"New tab")}
                 IconButton(onClick={showBookmarks=true},modifier=Modifier.size(34.dp)){Icon(Icons.Default.Bookmarks,"Bookmarks")}
                 IconButton(onClick={
                     bookmarks=(bookmarks+active.url).distinct()
