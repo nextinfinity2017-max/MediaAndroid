@@ -109,11 +109,11 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
                         duration=Regex("#EXTINF:([0-9.]+)").findAll(body).sumOf { (it.groupValues[1].toDoubleOrNull() ?: 0.0)*1000.0 }.toLong()
                     } finally { playlist.disconnect() }
                 }
-                Triple(size,mime,duration,quality)
+                Triple(size,mime,duration to quality)
             }.getOrNull()
             withContext(Dispatchers.Main) {
                 val index=detected.indexOfFirst { it.url==url }
-                if(index>=0 && info!=null) detected[index]=detected[index].copy(sizeBytes=info.first,mime=info.second,durationMs=info.third,quality=info.fourth)
+                if(index>=0 && info!=null) detected[index]=detected[index].copy(sizeBytes=info.first,mime=info.second,durationMs=info.third.first,quality=info.third.second)
             }
         }
     }
