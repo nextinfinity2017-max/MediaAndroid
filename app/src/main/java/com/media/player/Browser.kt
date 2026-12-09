@@ -82,7 +82,7 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
             Surface(color=MaterialTheme.colorScheme.secondaryContainer, modifier=Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(8.dp), verticalAlignment=Alignment.CenterVertically) {
                     Text("Media link detected", Modifier.weight(1f))
-                    TextButton(onClick={ enqueueDownload(context,link,null); detected=null; onOpenDownloads() }) { Text("Download") }
+                    TextButton(onClick={ detected=null; onOpenDownloads() }) { Text("Open downloads") }
                     IconButton(onClick={detected=null}) { Icon(Icons.Default.Close,null) }
                 }
             }
