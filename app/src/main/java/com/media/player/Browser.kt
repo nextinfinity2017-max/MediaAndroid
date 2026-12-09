@@ -3,11 +3,13 @@ package com.media.player
 import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.webkit.CookieManager
-import android.webkit.DownloadListener
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,22 +24,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.net.URLDecoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 @Composable
 fun BrowserScreen(onOpenDownloads: () -> Unit) {
     val context = LocalContext.current
     var address by remember { mutableStateOf("https://www.google.com") }
     var currentUrl by remember { mutableStateOf(address) }
-    var title by remember { mutableStateOf("Browser") }
     var web by remember { mutableStateOf<WebView?>(null) }
     var canBack by remember { mutableStateOf(false) }
     var canForward by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
     var bookmarks by remember { mutableStateOf(context.getSharedPreferences("browser",0).getStringSet("bookmarks", emptySet())?.toList() ?: emptyList()) }
-    var detected by remember { mutableStateOf<String?>(null) }
+    val mediaLinks = remember { mutableStateListOf<String>() }
     var tabs by remember { mutableStateOf(listOf("https://www.google.com")) }
     var activeTab by remember { mutableIntStateOf(0) }
 
+    fun addMedia(raw: String) {
+        if (raw.isBlank() || raw.startsWith("blob:") || raw.startsWith("data:")) return
+        val normalized = raw.substringBefore("#")
+        if (normalized.startsWith("http") && mediaLinks.none { it == normalized }) {
+            mediaLinks.add(0, normalized)
+            if (mediaLinks.size > 40) mediaLinks.removeAt(mediaLinks.lastIndex)
+        }
+    }
     fun navigate(raw: String) {
         val value = raw.trim()
         if (value.isBlank()) return
@@ -78,12 +88,23 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
                 }, label={Text("Tab ${index+1}")})
             }
         }
-        detected?.let { link ->
+        if (mediaLinks.isNotEmpty()) {
             Surface(color=MaterialTheme.colorScheme.secondaryContainer, modifier=Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(8.dp), verticalAlignment=Alignment.CenterVertically) {
-                    Text("Media link detected", Modifier.weight(1f))
-                    TextButton(onClick={ detected=null; onOpenDownloads() }) { Text("Open downloads") }
-                    IconButton(onClick={detected=null}) { Icon(Icons.Default.Close,null) }
+                Column(Modifier.padding(horizontal=8.dp, vertical=4.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Text("Media found on this page (${mediaLinks.size})", Modifier.weight(1f), style=MaterialTheme.typography.titleSmall)
+                        TextButton(onClick={mediaLinks.clear()}) { Text("Clear") }
+                    }
+                    mediaLinks.take(5).forEach { link ->
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Text(link.substringAfterLast('/').take(30).ifBlank { link.take(30) }, Modifier.weight(1f), maxLines=1, style=MaterialTheme.typography.bodySmall)
+                            TextButton(onClick={
+                                MediaDownloadEngine.download(context, link)
+                                Toast.makeText(context, "Download queued", Toast.LENGTH_SHORT).show()
+                            }) { Text("Download") }
+                        }
+                    }
+                    if(mediaLinks.size>5) Text("And ${mediaLinks.size-5} more…", style=MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -98,20 +119,39 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
                     settings.javaScriptCanOpenWindowsAutomatically=true
                     settings.setSupportMultipleWindows(true)
                     CookieManager.getInstance().setAcceptCookie(true)
-                    webChromeClient=object: WebChromeClient() {
-                        override fun onReceivedTitle(view: WebView?, t: String?) { title=t ?: "Browser" }
-                    }
+                    webChromeClient=object: WebChromeClient() {}
                     webViewClient=object: WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             url?.let { currentUrl=it; address=it; tabs=tabs.toMutableList().also { a -> if(activeTab<a.size) a[activeTab]=it } }
                             canBack=canGoBack(); canForward=canGoForward()
+                            // Inspect HTML media elements and network resources. This finds many players
+                            // whose media URL is not exposed as a normal download link.
+                            view?.evaluateJavascript("""
+                                (function(){
+                                  const out=[];
+                                  document.querySelectorAll('video,audio,source').forEach(e=>{
+                                    if(e.currentSrc) out.push(e.currentSrc);
+                                    if(e.src) out.push(e.src);
+                                  });
+                                  try { performance.getEntriesByType('resource').forEach(e=>{
+                                    if(/\\.(m3u8|mp4|m4v|webm|mp3|m4a|aac|ogg|opus|ts)(?:$|[?#])/i.test(e.name)) out.push(e.name);
+                                  }); } catch(e){}
+                                  return JSON.stringify([...new Set(out)]);
+                                })();
+                            """.trimIndent()) { value ->
+                                runCatching {
+                                    val decoded=org.json.JSONArray(value?.trim('"')?.let { org.json.JSONTokener(it).nextValue() as? String } ?: "[]")
+                                    for (i in 0 until decoded.length()) addMedia(decoded.optString(i))
+                                }
+                            }
                         }
-                        override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = false
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): android.webkit.WebResourceResponse? {
+                            request?.url?.toString()?.let { candidate ->
+                                if (candidate.matches(Regex("(?i).*\\.(m3u8|mp4|m4v|webm|mp3|m4a|aac|ogg|opus)(?:[?#].*)?$"))) addMedia(candidate)
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
                     }
-                    setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-                        detected=url
-                        enqueueDownload(ctx,url,contentDisposition)
-                    })
                     web=this
                     loadUrl(currentUrl)
                 }
@@ -130,7 +170,7 @@ fun BrowserScreen(onOpenDownloads: () -> Unit) {
     )
 }
 
-private fun enqueueDownload(context: Context, url: String, disposition: String?) {
+private fun enqueueSystemDownload(context: Context, url: String, disposition: String? = null) {
     runCatching {
         val guessed = disposition?.substringAfter("filename=", "")?.trim('"',';')?.takeIf { it.isNotBlank() }
             ?: Uri.parse(url).lastPathSegment?.takeIf { it.isNotBlank() } ?: "download"
@@ -138,13 +178,12 @@ private fun enqueueDownload(context: Context, url: String, disposition: String?)
             .setTitle(URLDecoder.decode(guessed, "UTF-8"))
             .setDescription("Downloading with Media")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setAllowedOverMetered(true)
-            .setAllowedOverRoaming(true)
-            .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, guessed)
+            .setAllowedOverMetered(true).setAllowedOverRoaming(true)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, guessed)
         CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie",it) }
         request.addRequestHeader("User-Agent", System.getProperty("http.agent") ?: "Android")
         (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-    }
+    }.onFailure { Toast.makeText(context, "Download failed: ${it.message}", Toast.LENGTH_LONG).show() }
 }
 
 @Composable
@@ -200,7 +239,7 @@ fun DownloadsScreen() {
                 HorizontalDivider()
             }
         }
-        Text("Downloads run in the background. Android's system download service handles retries and network interruptions where supported.", style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Direct downloads use Android's download service. HLS streams are saved as transport-stream files when the playlist and segments are accessible and not DRM-protected.", style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 private data class DownloadRow(val id:Long,val title:String,val state:String,val done:Long,val total:Long)
